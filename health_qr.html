@@ -1,0 +1,273 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>긴급 건강 QR 생성기 (모바일)</title>
+<style>
+  body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Noto Sans KR", "Apple SD Gothic Neo", "Malgun Gothic", sans-serif; padding: 12px; background:#f7fafc; color:#111; }
+  h1 { font-size:1.2rem; margin:6px 0 12px; }
+  label { display:block; margin-top:10px; font-weight:600; font-size:0.95rem; }
+  input[type="text"], input[type="tel"], textarea, input[type="number"] {
+    width:100%; padding:10px; margin-top:6px; border-radius:10px; border:1px solid #ddd; box-sizing:border-box; font-size:0.95rem; background:white;
+  }
+  textarea { min-height:70px; resize:vertical; }
+  .row { display:flex; gap:8px; }
+  .half { flex:1; }
+  button { margin-top:12px; width:100%; padding:12px; border-radius:12px; border:0; font-weight:700; background:#0ea5a4; color:white; font-size:1rem; }
+  .small { font-size:0.9rem; color:#666; margin-top:6px; }
+  .previewCard { margin-top:14px; padding:12px; background:white; border-radius:12px; box-shadow:0 2px 8px rgba(0,0,0,0.06); }
+  .photoPreview { width:100px; height:100px; object-fit:cover; border-radius:8px; border:1px solid #eee; }
+  #qrcode { margin-top:12px; display:flex; justify-content:center; }
+  .meta { margin-top:8px; font-size:0.9rem; color:#444; }
+  .danger { color:#b91c1c; font-weight:700; }
+  footer { margin-top:16px; font-size:0.85rem; color:#666; }
+  @media(min-width:700px){ body{max-width:700px;margin:12px auto} }
+</style>
+</head>
+<body>
+<h1>긴급 건강 QR 생성기 (모바일)</h1>
+
+<form id="form">
+  <label>이름
+    <input id="name" type="text" placeholder="홍길동" required />
+  </label>
+
+  <div class="row">
+    <div class="half">
+      <label>나이
+        <input id="age" type="number" min="0" placeholder="예: 34" />
+      </label>
+    </div>
+    <div class="half">
+      <label>핸드폰(비상연락용)
+        <input id="phone" type="tel" placeholder="010-1234-5678" />
+      </label>
+    </div>
+  </div>
+
+  <label>평소 지니고 있던 지병 / 알레르기
+    <textarea id="conditions" placeholder="예: 당뇨, 고혈압 / 페니실린 알레르기"></textarea>
+  </label>
+
+  <label>복용 중인 약
+    <textarea id="meds" placeholder="예: 메트포르민 500mg, 아침/저녁"></textarea>
+  </label>
+
+  <label>비상 연락망 (이름 - 전화, 여러개는 줄바꿈)
+    <textarea id="contacts" placeholder="예: 어머니 - 010-xxxx-xxxx"></textarea>
+  </label>
+
+  <label>자주 다니는 병원 / 클리닉
+    <textarea id="hospitals" placeholder="예: 강남세브란스, 가정의학과 ABC의원"></textarea>
+  </label>
+
+  <label>프로필 사진 (작게 저장됩니다 — 업로드 전에 압축됨)
+    <input id="photo" type="file" accept="image/*" />
+    <div class="small">권장: 얼굴/식별용, 최대 권장 크기 200KB 미만</div>
+  </label>
+
+  <button type="button" id="generate">QR 생성하기</button>
+</form>
+
+<div id="result" class="previewCard" style="display:none;">
+  <div style="display:flex; gap:12px; align-items:center;">
+    <img id="photoPreview" class="photoPreview" src="" alt="사진 미리보기" />
+    <div>
+      <div id="nameView" style="font-weight:800; font-size:1.05rem;"></div>
+      <div id="ageView" class="small"></div>
+      <div id="condView" class="small"></div>
+    </div>
+  </div>
+
+  <div id="qrcode"></div>
+
+  <div class="meta">
+    <div>데이터 크기: <span id="dataSize">0</span> 바이트</div>
+    <div id="sizeWarning" class="danger" style="display:none;">⚠️ 데이터가 큽니다 — 일부 QR 스캐너나 카메라에서 열리지 않을 수 있습니다.</div>
+    <div class="small">QR을 스캔하면 사진 포함 정보를 바로 보여주도록 data-URL을 만듭니다. (인터넷 불필요)</div>
+    <div style="margin-top:8px;">
+      <button id="downloadHtml" type="button" style="background:#64748b;">미리보기 HTML 다운로드</button>
+    </div>
+  </div>
+</div>
+
+<footer>
+  <div>주의: 개인정보(주민등록번호 등)는 넣지 마세요. 더 안전한 공유(암호화, 서버 저장)를 원하면 별도 구현이 필요합니다.</div>
+</footer>
+
+<!-- QRCode.js CDN -->
+<script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+<script>
+/* Helpers */
+function toBase64FromBlob(blob){ return new Promise((res,rej)=>{ const reader=new FileReader(); reader.onload=()=>res(reader.result.split(',')[1]); reader.onerror=rej; reader.readAsDataURL(blob); });}
+function utf8_to_b64(str){ return btoa(unescape(encodeURIComponent(str))); }
+function b64_to_utf8(b){ return decodeURIComponent(escape(atob(b))); }
+
+/* compress image file -> base64 jpeg (resize to maxW, quality) */
+function compressImageFile(file, maxW=400, quality=0.6){
+  return new Promise((resolve, reject) => {
+    if(!file){ resolve(null); return; }
+    const img = new Image();
+    const reader = new FileReader();
+    reader.onload = e => { img.src = e.target.result; };
+    reader.onerror = reject;
+    img.onload = () => {
+      const scale = Math.min(1, maxW / img.width);
+      const w = Math.round(img.width * scale);
+      const h = Math.round(img.height * scale);
+      const canvas = document.createElement('canvas');
+      canvas.width = w;
+      canvas.height = h;
+      const ctx = canvas.getContext('2d');
+      ctx.drawImage(img,0,0,w,h);
+      canvas.toBlob(blob => {
+        if(!blob) { resolve(null); return; }
+        toBase64FromBlob(blob).then(b64 => resolve(b64)).catch(reject);
+      }, 'image/jpeg', quality);
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
+document.getElementById('generate').addEventListener('click', async ()=>{
+  const name = document.getElementById('name').value.trim();
+  if(!name){ alert('이름을 입력해주세요.'); return; }
+  const age = document.getElementById('age').value.trim();
+  const phone = document.getElementById('phone').value.trim();
+  const conditions = document.getElementById('conditions').value.trim();
+  const meds = document.getElementById('meds').value.trim();
+  const contacts = document.getElementById('contacts').value.trim();
+  const hospitals = document.getElementById('hospitals').value.trim();
+  const photoFile = document.getElementById('photo').files[0];
+
+  // compress photo aggressively for QR capacity
+  const compressedB64 = await compressImageFile(photoFile, 240, 0.55); // try to keep small
+  const payload = {
+    name, age, phone,
+    conditions, meds,
+    contacts: contacts.split('\\n').map(s=>s.trim()).filter(Boolean),
+    hospitals: hospitals.split('\\n').map(s=>s.trim()).filter(Boolean),
+    photo: compressedB64 // may be null
+  };
+
+  // compact JSON
+  const json = JSON.stringify(payload);
+  const jsonB64 = utf8_to_b64(json); // base64 of UTF-8 JSON
+  const prefix = "HEALTHv1:"; // marker
+  const final = prefix + jsonB64;
+
+  // show preview
+  document.getElementById('result').style.display = 'block';
+  document.getElementById('nameView').textContent = payload.name;
+  document.getElementById('ageView').textContent = payload.age ? payload.age + '세' : '';
+  document.getElementById('condView').textContent = payload.conditions || '';
+  document.getElementById('photoPreview').src = payload.photo ? 'data:image/jpeg;base64,'+payload.photo : '';
+
+  // data size
+  const approxBytes = new TextEncoder().encode(final).length;
+  document.getElementById('dataSize').textContent = approxBytes.toLocaleString();
+  const warnEl = document.getElementById('sizeWarning');
+  if(approxBytes > 2000){ warnEl.style.display='block'; } else { warnEl.style.display='none'; }
+
+  // Build a small HTML preview page as a data URL that reads the embedded base64 payload from query param '?d='
+  // NOTE: data URLs can be large; many scanners/browsers support opening them. If your QR scanner doesn't, try a different scanner.
+  const previewHtml = buildPreviewHtml(); // small template with script
+  const encodedPreview = encodeURIComponent(previewHtml) + '&d=' + encodeURIComponent(jsonB64);
+  // We'll create a data URL of the preview that contains the base HTML with the JSON in the hash to keep the preview template smaller.
+  // Simpler approach: create data:text/html,<preview> where preview reads location.search to get d=...
+  // But to reduce length we append '?d=' + jsonB64 to the data URL content (some scanners handle it).
+  const dataUrl = 'data:text/html;charset=utf-8,' + encodeURIComponent(previewHtml).replace(/%26%2383%3B/g,'') + '?d=' + encodeURIComponent(jsonB64);
+
+  // Generate QR
+  document.getElementById('qrcode').innerHTML = '';
+  try {
+    new QRCode(document.getElementById('qrcode'), {
+      text: dataUrl.length < 2950 ? dataUrl : final, // if dataUrl too big, fallback to raw compact string
+      width: 280,
+      height: 280,
+      correctLevel: QRCode.CorrectLevel.M
+    });
+  } catch (e){
+    // fallback: raw string (prefix + base64 json)
+    document.getElementById('qrcode').innerHTML = '';
+    new QRCode(document.getElementById('qrcode'), {
+      text: final,
+      width: 280,
+      height: 280,
+      correctLevel: QRCode.CorrectLevel.M
+    });
+  }
+
+  // prepare download: standalone HTML that shows the preview when opened
+  const standaloneHtml = generateStandalonePreviewHtml(jsonB64);
+  const blob = new Blob([standaloneHtml], {type:'text/html'});
+  const url = URL.createObjectURL(blob);
+  const dlBtn = document.getElementById('downloadHtml');
+  dlBtn.onclick = ()=>{ const a=document.createElement('a'); a.href=url; a.download = (payload.name||'health') + '_preview.html'; a.click(); };
+});
+
+/* build a small preview template (the QR will try to embed this as data URL). The preview expects ?d=<base64json> or data in location.search or location.hash */
+function buildPreviewHtml(){
+  return `
+<!doctype html>
+<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>긴급 정보</title>
+<style>body{font-family:-apple-system,BlinkMacSystemFont,Segoe UI,Roboto,Apple SD Gothic Neo,Noto Sans KR,Malgun Gothic;padding:12px;background:#f8fafc;color:#111} .card{background:#fff;padding:12px;border-radius:12px;box-shadow:0 2px 8px rgba(0,0,0,0.06)} img{width:120px;height:120px;object-fit:cover;border-radius:10px}</style>
+</head><body>
+<div class="card" id="card">
+  <div id="content">로딩 중...</div>
+</div>
+<script>
+function b64toUtf8(b){ return decodeURIComponent(escape(atob(b))); }
+function parseData(){
+  // try ?d= or #d=
+  const params = new URLSearchParams(location.search.slice(1));
+  let d = params.get('d');
+  if(!d && location.hash){
+    const m = location.hash.match(/d=([^&]+)/);
+    if(m) d = decodeURIComponent(m[1]);
+  }
+  if(!d){ document.getElementById('content').textContent='데이터가 없습니다.'; return; }
+  try{
+    const json = JSON.parse(b64toUtf8(d));
+    render(json);
+  }catch(e){ document.getElementById('content').textContent='데이터 파싱 실패'; }
+}
+function render(j){
+  const container = document.getElementById('content');
+  container.innerHTML = '';
+  const head = document.createElement('div');
+  head.style.display='flex'; head.style.gap='12px'; head.style.alignItems='center';
+  const img = document.createElement('img'); img.src = j.photo ? 'data:image/jpeg;base64,'+j.photo : '';
+  head.appendChild(img);
+  const info = document.createElement('div');
+  info.innerHTML = '<div style="font-weight:800;font-size:1.2rem">'+(j.name||'')+'</div>' + (j.age?'<div>'+j.age+'세</div>':'') + (j.phone?'<div>전화: '+j.phone+'</div>':'');
+  head.appendChild(info);
+  container.appendChild(head);
+
+  const sec = document.createElement('div'); sec.style.marginTop='10px';
+  sec.innerHTML += '<div style="font-weight:700">지병 / 알레르기</div><div>'+(j.conditions||'<i>없음</i>')+'</div>';
+  sec.innerHTML += '<div style="font-weight:700;margin-top:8px">복용 약</div><div>'+(j.meds||'<i>없음</i>')+'</div>';
+  sec.innerHTML += '<div style="font-weight:700;margin-top:8px">비상 연락망</div><div>'+( (j.contacts && j.contacts.length)? ('<ul>'+ j.contacts.map(x=>'<li>'+x+'</li>').join('') +'</ul>') : '<i>없음</i>' )+'</div>';
+  sec.innerHTML += '<div style="font-weight:700;margin-top:8px">자주 다니는 병원</div><div>'+( (j.hospitals && j.hospitals.length)? ('<ul>'+ j.hospitals.map(x=>'<li>'+x+'</li>').join('') +'</ul>') : '<i>없음</i>' )+'</div>';
+  container.appendChild(sec);
+}
+parseData();
+</script>
+</body></html>
+`.trim();
+}
+
+/* standalone html generator that places the base64 json into ?d=... of the same page so opening will show preview */
+function generateStandalonePreviewHtml(b64json){
+  const preview = buildPreviewHtml();
+  // We'll append '?d=' + b64 to the data so that opening the file will parse it
+  // Put preview as-is and then add script to set location.search if not present
+  // Simpler: replace a marker in preview with appended d parameter reading from location.search - but for safety, create an HTML that sets location.search = '?d=...'
+  const safeB64 = encodeURIComponent(b64json);
+  return preview.replace('</body></html>', `<script>if(!location.search.includes('d=')){location.replace(location.pathname + '?d=${safeB64}');}</script></body></html>`);
+}
+</script>
+</body>
+</html>
